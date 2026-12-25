@@ -314,7 +314,7 @@
         </div>
     </div>
 
-    <!-- Custom Confirm Delete Modal (No browser confirm) -->
+    <!-- Custom Confirm Delete Modal -->
     <div id="confirm-modal" class="fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
         <div class="glass-card rounded-2xl p-6 max-w-xs w-full text-center modal-animate">
             <h4 class="font-bold text-roseDeep text-lg mb-2">تأكيد إعادة الضبط</h4>
@@ -327,10 +327,11 @@
     </div>
 
     <!-- Main Application & Three.js 3D Logic -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    <script>
+        // ==========================================
+        // Formspree Endpoint Configuration
+        // ==========================================
+        const FORMSPREE_ENDPOINT = "https://formspree.io/f/mvkrdzyj";
 
         // ==========================================
         // 1. Exact 6 Questions Configuration (Sequential)
@@ -375,63 +376,27 @@
         // 2. Application State
         // ==========================================
         const ADMIN_PIN = "1234";
+        const STORAGE_KEY = "feryal_bouquet_answers_v1";
         let pluckedIndices = new Set();
         let activeRoseIndex = null;
-        let currentQuestionIndex = 0; // Sequential counter: 0 -> 1 -> 2 -> 3 -> 4 -> 5
+        let currentQuestionIndex = 0;
         let runawayAttempts = 0;
         let answersData = [];
-        let currentUser = null;
-        let db = null;
-        let appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
 
-        // ==========================================
-        // 3. Firebase Initialization (Mandatory Rules)
-        // ==========================================
-        async function initFirebase() {
+        try {
+            const saved = localStorage.getItem(STORAGE_KEY);
+            if (saved) answersData = JSON.parse(saved);
+        } catch (e) {
+            answersData = [];
+        }
+
+        function persistLocalAnswers() {
             try {
-                if (typeof __firebase_config === 'undefined') {
-                    console.warn("Firebase config not found. Running in local session mode.");
-                    return;
-                }
-                const firebaseConfig = JSON.parse(__firebase_config);
-                const app = initializeApp(firebaseConfig);
-                const auth = getAuth(app);
-                db = getFirestore(app);
-
-                // RULE 3: Authenticate FIRST before any Firestore operations
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    const cred = await signInWithCustomToken(auth, __initial_auth_token);
-                    currentUser = cred.user;
-                } else {
-                    const cred = await signInAnonymously(auth);
-                    currentUser = cred.user;
-                }
-
-                subscribeToAnswers();
-            } catch (err) {
-                console.error("Firebase init error:", err);
-            }
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(answersData));
+            } catch (e) {}
         }
 
-        function subscribeToAnswers() {
-            if (!currentUser || !db) return;
-            // RULE 1: Strict public path
-            const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'feryal_bouquet_answers');
-            // RULE 2: Simple query (no orderBy/where indexes needed)
-            onSnapshot(colRef, (snapshot) => {
-                const list = [];
-                snapshot.forEach((docSnap) => {
-                    list.push({ id: docSnap.id, ...docSnap.data() });
-                });
-                list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-                answersData = list;
-                renderAdminAnswers();
-            }, (error) => {
-                console.error("Firestore snapshot error:", error);
-            });
-        }
-
-        async function saveAnswerToCloud(questionIndex, questionText, answerText) {
+        async function saveAnswerAndSend(questionIndex, questionText, answerText) {
             const payload = {
                 questionIndex,
                 questionText,
@@ -446,45 +411,70 @@
                 })
             };
 
-            if (!currentUser || !db) {
-                answersData.unshift({ id: 'local-' + Date.now(), ...payload });
-                renderAdminAnswers();
-                return;
-            }
+            answersData.unshift({ id: 'local-' + Date.now(), ...payload });
+            persistLocalAnswers();
+            renderAdminAnswers();
 
-            try {
-                const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'feryal_bouquet_answers');
-                await addDoc(colRef, payload);
-            } catch (err) {
-                console.error("Error saving answer:", err);
-                answersData.unshift({ id: 'local-' + Date.now(), ...payload });
-                renderAdminAnswers();
+            if (FORMSPREE_ENDPOINT) {
+                try {
+                    await fetch(FORMSPREE_ENDPOINT, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "Accept": "application/json"
+                        },
+                        body: JSON.stringify({
+                            _subject: `إجابة جديدة من فريال - السؤال ${questionIndex + 1}`,
+                            "رقم السؤال": questionIndex + 1,
+                            "السؤال": questionText,
+                            "الجواب": answerText,
+                            "الوقت": payload.createdAt
+                        })
+                    });
+                } catch (err) {
+                    console.error("Formspree send error:", err);
+                }
             }
         }
 
-        async function clearAllAnswers() {
-            if (currentUser && db) {
-                try {
-                    const promises = answersData
-                        .filter(item => !item.id.startsWith('local-'))
-                        .map(item => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'feryal_bouquet_answers', item.id)));
-                    await Promise.all(promises);
-                } catch (err) {
-                    console.error("Error clearing answers:", err);
-                }
+        async function sendFinalSummaryToFormspree() {
+            if (!FORMSPREE_ENDPOINT) return;
+            try {
+                const ordered = [...answersData].sort((a, b) => (a.questionIndex ?? 0) - (b.questionIndex ?? 0));
+                const summaryText = ordered.map((item, i) => 
+                    `${(item.questionIndex ?? i) + 1}. ${item.questionText}\nالجواب: ${item.answerText}`
+                ).join("\n\n");
+
+                await fetch(FORMSPREE_ENDPOINT, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Accept": "application/json"
+                    },
+                    body: JSON.stringify({
+                        _subject: "ملخص جميع إجابات فريال (6 من 6) 🍪💌",
+                        "الملخص الكامل": summaryText
+                    })
+                });
+            } catch (err) {
+                console.error("Formspree summary error:", err);
             }
+        }
+
+        function clearAllAnswers() {
             answersData = [];
+            persistLocalAnswers();
             renderAdminAnswers();
             showToast("تم إعادة ضبط الجلسة ومسح الأجوبة");
         }
 
         // ==========================================
-        // 4. Three.js 3D Realistic Rose Bouquet Scene
+        // 3. Three.js 3D Realistic Rose Bouquet Scene
         // ==========================================
         let scene, camera, renderer, controls;
         let bouquetGroup;
-        let roseGroups = [];       // Store the 6 interactive roses
-        let roseHitMeshes = [];    // Invisible spheres for easy raycasting on mobile/desktop
+        let roseGroups = [];
+        let roseHitMeshes = [];
         let sparklePoints;
         let flyingPetals = [];
         const raycaster = new THREE.Raycaster();
@@ -496,11 +486,9 @@
             const container = document.getElementById('canvas-container');
             scene = new THREE.Scene();
 
-            // Camera setup
             camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
             camera.position.set(0, 2.2, 8.8);
 
-            // Renderer setup
             renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
             renderer.setSize(window.innerWidth, window.innerHeight);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -508,7 +496,6 @@
             renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             container.appendChild(renderer.domElement);
 
-            // OrbitControls (smooth rotation, constrained so bouquet never disappears)
             controls = new THREE.OrbitControls(camera, renderer.domElement);
             controls.enableDamping = true;
             controls.dampingFactor = 0.06;
@@ -519,7 +506,6 @@
             controls.maxPolarAngle = Math.PI * 0.68;
             controls.target.set(0, 0.4, 0);
 
-            // Warm romantic lighting
             const ambientLight = new THREE.AmbientLight(0xffe4e6, 0.78);
             scene.add(ambientLight);
 
@@ -538,7 +524,6 @@
             fillLight.position.set(4, -2, 5);
             scene.add(fillLight);
 
-            // Build the Bouquet
             bouquetGroup = new THREE.Group();
             scene.add(bouquetGroup);
 
@@ -546,7 +531,6 @@
             buildSixRoses();
             buildSparkles();
 
-            // Event Listeners
             window.addEventListener('resize', onWindowResize);
             renderer.domElement.addEventListener('pointerdown', onPointerDown);
             renderer.domElement.addEventListener('pointermove', onPointerMove);
@@ -555,7 +539,6 @@
             animate();
         }
 
-        // Create a realistic curved 3D rose petal geometry
         function createPetalGeometry(width, height, curveAmount) {
             const geo = new THREE.PlaneGeometry(width, height, 6, 6);
             const pos = geo.attributes.position;
@@ -565,13 +548,10 @@
                 const normX = x / (width / 2);
                 const normY = (y + height / 2) / height;
 
-                // Round top edge to mimic real rose petal
                 const taper = Math.sin(normY * Math.PI);
                 pos.setX(i, x * (0.45 + 0.65 * Math.pow(taper, 0.55)));
 
-                // Cup shape curvature
                 const z = (normX * normX) * -curveAmount + Math.sin(normY * Math.PI) * (curveAmount * 0.45);
-                // Slight outward curl at the very tip
                 const curl = normY > 0.7 ? Math.pow((normY - 0.7) / 0.3, 2) * (curveAmount * 0.8) : 0;
                 pos.setZ(i, z - curl);
             }
@@ -579,7 +559,6 @@
             return geo;
         }
 
-        // Create a single full bloom 3D rose
         function createRoseFlower(colorHex, innerColorHex) {
             const flower = new THREE.Group();
 
@@ -597,14 +576,12 @@
                 side: THREE.DoubleSide
             });
 
-            // Center bud
             const budGeo = new THREE.SphereGeometry(0.18, 12, 12);
             const bud = new THREE.Mesh(budGeo, innerMat);
             bud.position.y = 0.08;
             bud.scale.set(1, 1.25, 1);
             flower.add(bud);
 
-            // Concentric layers of petals
             const layers = [
                 { count: 5, radius: 0.14, y: 0.1, w: 0.36, h: 0.42, tilt: 0.35, mat: innerMat, curve: 0.18 },
                 { count: 6, radius: 0.24, y: 0.06, w: 0.48, h: 0.5, tilt: 0.62, mat: innerMat, curve: 0.22 },
@@ -627,7 +604,6 @@
                 }
             });
 
-            // Green calyx under the rose
             const calyxGeo = new THREE.ConeGeometry(0.28, 0.32, 6);
             const calyxMat = new THREE.MeshStandardMaterial({ color: 0x065f46, roughness: 0.65 });
             const calyx = new THREE.Mesh(calyxGeo, calyxMat);
@@ -659,14 +635,13 @@
         function buildSixRoses() {
             const stemMat = new THREE.MeshStandardMaterial({ color: 0x047857, roughness: 0.65 });
 
-            // 6 balanced rose positions in 3D bouquet dome
             const configs = [
-                { pos: [0, 1.55, 0.15], rot: [0.1, 0, 0], c1: 0xe11d48, c2: 0x9f1239 },      // 1. Top center red
-                { pos: [-0.95, 1.25, 0.55], rot: [0.35, -0.35, 0.38], c1: 0xf43f5e, c2: 0xbe123c }, // 2. Front left pink
-                { pos: [0.95, 1.25, 0.55], rot: [0.35, 0.35, -0.38], c1: 0xbe123c, c2: 0x881337 },  // 3. Front right deep rose
-                { pos: [0, 1.05, 1.05], rot: [0.6, 0, 0], c1: 0xfb7185, c2: 0xe11d48 },       // 4. Lower front soft pink
-                { pos: [-0.88, 1.15, -0.58], rot: [-0.35, -0.3, 0.4], c1: 0xe11d48, c2: 0x881337 }, // 5. Back left red
-                { pos: [0.88, 1.15, -0.58], rot: [-0.35, 0.3, -0.4], c1: 0xf43f5e, c2: 0x9f1239 }   // 6. Back right pink
+                { pos: [0, 1.55, 0.15], rot: [0.1, 0, 0], c1: 0xe11d48, c2: 0x9f1239 },
+                { pos: [-0.95, 1.25, 0.55], rot: [0.35, -0.35, 0.38], c1: 0xf43f5e, c2: 0xbe123c },
+                { pos: [0.95, 1.25, 0.55], rot: [0.35, 0.35, -0.38], c1: 0xbe123c, c2: 0x881337 },
+                { pos: [0, 1.05, 1.05], rot: [0.6, 0, 0], c1: 0xfb7185, c2: 0xe11d48 },
+                { pos: [-0.88, 1.15, -0.58], rot: [-0.35, -0.3, 0.4], c1: 0xe11d48, c2: 0x881337 },
+                { pos: [0.88, 1.15, -0.58], rot: [-0.35, 0.3, -0.4], c1: 0xf43f5e, c2: 0x9f1239 }
             ];
 
             configs.forEach((cfg, idx) => {
@@ -681,18 +656,15 @@
                     pluckProgress: 0
                 };
 
-                // Rose head
                 const head = createRoseFlower(cfg.c1, cfg.c2);
                 head.scale.set(1.08, 1.08, 1.08);
                 unit.add(head);
 
-                // Stem pointing downward into the bouquet cone
                 const stemGeo = new THREE.CylinderGeometry(0.04, 0.05, 2.2, 8);
                 const stem = new THREE.Mesh(stemGeo, stemMat);
                 stem.position.y = -1.25;
                 unit.add(stem);
 
-                // Leaves attached near flower base
                 const leaf1 = createLeaf(0.85);
                 leaf1.position.set(0.22, -0.45, 0.12);
                 leaf1.rotation.set(-0.9, 0.4, -0.8);
@@ -703,7 +675,6 @@
                 leaf2.rotation.set(-0.8, -0.5, 0.85);
                 unit.add(leaf2);
 
-                // Invisible hit sphere for effortless tapping/clicking
                 const hitGeo = new THREE.SphereGeometry(0.75, 10, 10);
                 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
                 const hitMesh = new THREE.Mesh(hitGeo, hitMat);
@@ -718,7 +689,6 @@
         }
 
         function buildWrappingPaperAndRibbon() {
-            // Elegant outer cream-pink wrapping cone
             const paperGeo = new THREE.CylinderGeometry(1.75, 0.48, 2.55, 28, 1, true);
             const paperMat = new THREE.MeshStandardMaterial({
                 color: 0xfff1f2,
@@ -731,7 +701,6 @@
             paperCone.receiveShadow = true;
             bouquetGroup.add(paperCone);
 
-            // Second soft blush layered paper cuff (angled slightly for realistic wrap)
             const cuffGeo = new THREE.CylinderGeometry(1.92, 0.52, 2.65, 24, 1, true);
             const cuffMat = new THREE.MeshStandardMaterial({
                 color: 0xfce7f3,
@@ -743,7 +712,6 @@
             cuff.scale.set(1.06, 1, 0.94);
             bouquetGroup.add(cuff);
 
-            // Gold decorative rim band along top edge of paper
             const rimGeo = new THREE.TorusGeometry(1.76, 0.025, 10, 48);
             const goldMat = new THREE.MeshStandardMaterial({
                 color: 0xd97706,
@@ -755,7 +723,6 @@
             rim.position.y = 0.95;
             bouquetGroup.add(rim);
 
-            // Satin deep crimson ribbon around waist
             const ribbonMat = new THREE.MeshStandardMaterial({
                 color: 0xbe123c,
                 roughness: 0.3,
@@ -766,7 +733,6 @@
             band.position.y = -1.1;
             bouquetGroup.add(band);
 
-            // Bow loops
             const loopGeo = new THREE.TorusGeometry(0.32, 0.09, 12, 24);
             const leftLoop = new THREE.Mesh(loopGeo, ribbonMat);
             leftLoop.position.set(-0.32, -1.08, 0.62);
@@ -780,14 +746,12 @@
             rightLoop.scale.set(1.2, 0.75, 0.5);
             bouquetGroup.add(rightLoop);
 
-            // Bow knot
             const knotGeo = new THREE.SphereGeometry(0.14, 12, 12);
             const knot = new THREE.Mesh(knotGeo, ribbonMat);
             knot.position.set(0, -1.08, 0.66);
             bouquetGroup.add(knot);
         }
 
-        // Ambient 3D floating golden/pink sparkles
         function buildSparkles() {
             const count = 110;
             const positions = new Float32Array(count * 3);
@@ -808,7 +772,6 @@
             scene.add(sparklePoints);
         }
 
-        // Burst of 3D flying petals when a rose is plucked
         function spawn3DPetalBurst(origin) {
             const pGeo = createPetalGeometry(0.26, 0.32, 0.12);
             for (let i = 0; i < 14; i++) {
@@ -872,7 +835,6 @@
         }
 
         function onPointerUp(e) {
-            // Distinguish click/tap from OrbitControls drag
             const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
             if (dist > 10) return;
 
@@ -899,7 +861,6 @@
             spawn3DPetalBurst(worldPos);
             spawnHeartSparkles(screenX, screenY);
 
-            // Always open the NEXT sequential question regardless of which rose was clicked
             setTimeout(() => openQuestionModal(currentQuestionIndex), 480);
         }
 
@@ -910,19 +871,16 @@
 
             controls.update();
 
-            // Gentle floating breath of the entire bouquet
             if (bouquetGroup) {
                 bouquetGroup.position.y = Math.sin(t * 1.1) * 0.1;
                 bouquetGroup.rotation.y += 0.0012;
             }
 
-            // Animate sparkles
             if (sparklePoints) {
                 sparklePoints.rotation.y = t * 0.05;
                 sparklePoints.position.y = Math.sin(t * 0.6) * 0.15;
             }
 
-            // Animate rose hover & plucking lift
             roseGroups.forEach((rose, idx) => {
                 const u = rose.userData;
                 if (u.isPlucked) {
@@ -942,7 +900,6 @@
                 }
             });
 
-            // Animate flying 3D petals
             for (let i = flyingPetals.length - 1; i >= 0; i--) {
                 const fp = flyingPetals[i];
                 fp.mesh.position.add(fp.vel);
@@ -962,7 +919,7 @@
         }
 
         // ==========================================
-        // 5. Ambient 2D Falling Petals & Celebrations
+        // 4. Ambient 2D Falling Petals & Celebrations
         // ==========================================
         function createAmbientPetals() {
             const container = document.getElementById('ambient-container');
@@ -1035,7 +992,7 @@
         }
 
         // ==========================================
-        // 6. Question Modal Logic (Sequential + Funny Cookie Button)
+        // 5. Question Modal Logic
         // ==========================================
         const questionModal = document.getElementById('question-modal');
         const questionTextEl = document.getElementById('question-text');
@@ -1064,7 +1021,6 @@
             runawayComment.textContent = comment;
             runawayAttempts++;
 
-            // Jump to a random safe spot inside the viewport
             const padding = 20;
             const btnW = runawayNoBtn.offsetWidth || 140;
             const btnH = runawayNoBtn.offsetHeight || 46;
@@ -1096,7 +1052,6 @@
             questionFunnyNote.textContent = QUESTION_HINTS[qIdx] || '';
             answerInput.value = '';
 
-            // Show the funny Cookie options specifically for Question 5 (index 4)
             if (qIdx === 4) {
                 cookieOptionsContainer.classList.remove('hidden');
                 cookieOptionsContainer.classList.add('flex');
@@ -1146,10 +1101,13 @@
             closeQuestionModal(false);
             showToast(TOAST_MESSAGES[qIdx] || 'تم إرسال إجابتكِ للمبرمج بنجاح! 💌');
 
-            await saveAnswerToCloud(qIdx, qText, answerText);
+            await saveAnswerAndSend(qIdx, qText, answerText);
+
+            if (currentQuestionIndex >= QUESTIONS.length) {
+                await sendFinalSummaryToFormspree();
+            }
         }
 
-        // Quick "Yes! Best Cookies" button for Question 5
         yesCookieBtn.addEventListener('click', async () => {
             spawnCookieConfetti(22);
             const customText = answerInput.value.trim();
@@ -1170,26 +1128,6 @@
             await submitCurrentAnswer(val);
         });
 
-        document.getElementById('submit-answer-btn').addEventListener('click', async () => {
-            const val = answerInput.value.trim();
-            if (!val) {
-                answerInput.focus();
-                answerInput.classList.add('ring-2', 'ring-red-400');
-                setTimeout(() => answerInput.classList.remove('ring-2', 'ring-red-400'), 1000);
-                return;
-            }
-
-            const idx = activeRoseIndex;
-            const qText = QUESTIONS[idx];
-            pluckedIndices.add(idx);
-            updateProgressUI();
-
-            closeQuestionModal(false);
-            showToast('شكراً لإجابتكِ الجميلة يا فريال');
-
-            await saveAnswerToCloud(idx, qText, val);
-        });
-
         function showToast(msg) {
             const toast = document.getElementById('toast');
             document.getElementById('toast-message').textContent = msg;
@@ -1201,7 +1139,6 @@
             }, 2800);
         }
 
-        // Replay Bouquet button
         document.getElementById('replay-btn').addEventListener('click', () => {
             pluckedIndices.clear();
             currentQuestionIndex = 0;
@@ -1219,7 +1156,7 @@
         });
 
         // ==========================================
-        // 7. Secret Owner / Admin Panel
+        // 6. Secret Owner / Admin Panel
         // ==========================================
         const adminModal = document.getElementById('admin-modal');
         const adminPinScreen = document.getElementById('admin-pin-screen');
@@ -1315,18 +1252,16 @@
             confirmModal.classList.add('hidden');
             confirmModal.classList.remove('flex');
         });
-        document.getElementById('confirm-yes-btn').addEventListener('click', async () => {
+        document.getElementById('confirm-yes-btn').addEventListener('click', () => {
             confirmModal.classList.add('hidden');
             confirmModal.classList.remove('flex');
-            await clearAllAnswers();
+            clearAllAnswers();
         });
 
-        // Boot everything after window load
         window.addEventListener('load', () => {
             createAmbientPetals();
             updateProgressUI();
             init3DScene();
-            initFirebase();
         });
     </script>
 </body>
