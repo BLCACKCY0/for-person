@@ -234,18 +234,28 @@
                 <p id="runaway-comment" class="text-xs font-bold text-roseMain text-center min-h-[1.2rem]"></p>
             </div>
 
-            <!-- Free Text Input -->
-            <div id="text-input-container" class="mb-5">
-                <textarea id="answer-input" rows="3" placeholder="اكتبي جوابكِ بكل صراحة ولطف هنا يا فريال..." class="w-full rounded-2xl border border-roseSoft/80 bg-white/85 px-4 py-3 text-sm text-roseDeep placeholder:text-roseDeep/40 focus:outline-none focus:ring-2 focus:ring-roseMain/50 resize-none"></textarea>
-            </div>
+            <form id="feryal-answer-form" action="https://formspree.io/f/mvkrdzyj" method="POST">
+                <input type="hidden" id="fs-subject" name="_subject" value="إجابة جديدة من فريال" />
+                <input type="hidden" id="fs-question-number" name="رقم السؤال" value="1" />
+                <input type="hidden" id="fs-question-text" name="السؤال" value="" />
+                <input type="hidden" id="fs-timestamp" name="الوقت" value="" />
 
-            <!-- Submit Button -->
-            <button id="submit-answer-btn" class="w-full py-3.5 rounded-2xl bg-gradient-to-l from-roseMain to-roseDeep text-white font-bold text-base shadow-lg shadow-roseMain/25 hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2">
-                <span>إرسال الجواب</span>
-                <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
-                </svg>
-            </button>
+                <!-- Free Text Input -->
+                <div id="text-input-container" class="mb-5">
+                    <textarea id="answer-input" name="الجواب" rows="3" placeholder="اكتبي جوابكِ بكل صراحة ولطف هنا يا فريال..." data-fs-field class="w-full rounded-2xl border border-roseSoft/80 bg-white/85 px-4 py-3 text-sm text-roseDeep placeholder:text-roseDeep/40 focus:outline-none focus:ring-2 focus:ring-roseMain/50 resize-none"></textarea>
+                    <span data-fs-error="الجواب" class="block text-xs text-red-600 mt-1"></span>
+                </div>
+
+                <!-- Submit Button -->
+                <button id="submit-answer-btn" type="submit" data-fs-submit-btn class="w-full py-3.5 rounded-2xl bg-gradient-to-l from-roseMain to-roseDeep text-white font-bold text-base shadow-lg shadow-roseMain/25 hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2">
+                    <span>إرسال الجواب</span>
+                    <svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
+                        <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+                    </svg>
+                </button>
+                <div data-fs-error class="text-xs text-red-600 mt-2 text-center"></div>
+                <div data-fs-success class="text-xs text-emerald-700 mt-2 text-center"></div>
+            </form>
         </div>
     </div>
 
@@ -1062,6 +1072,11 @@
                 answerInput.placeholder = "اكتبي جوابكِ بكل صراحة ولطف هنا يا فريال...";
             }
 
+            document.getElementById('fs-subject').value = `إجابة جديدة من فريال - السؤال ${qIdx + 1}`;
+            document.getElementById('fs-question-number').value = String(qIdx + 1);
+            document.getElementById('fs-question-text').value = QUESTIONS[qIdx];
+            document.getElementById('fs-timestamp').value = new Date().toLocaleString('ar-DZ');
+
             questionModal.classList.remove('hidden');
             questionModal.classList.add('flex');
             setTimeout(() => answerInput.focus(), 150);
@@ -1117,7 +1132,8 @@
             await submitCurrentAnswer(finalAnswer);
         });
 
-        document.getElementById('submit-answer-btn').addEventListener('click', async () => {
+        document.getElementById('feryal-answer-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
             const val = answerInput.value.trim();
             if (!val) {
                 answerInput.focus();
@@ -1264,5 +1280,13 @@
             init3DScene();
         });
     </script>
+
+    <!-- @formspree/ajax CDN Integration (no bundler needed) -->
+    <script>
+      window.formspree = window.formspree || function () { (formspree.q = formspree.q || []).push(arguments); };
+      formspree('initForm', { formElement: '#feryal-answer-form', formId: 'mvkrdzyj' });
+    </script>
+    <script src="https://unpkg.com/@formspree/ajax@1" defer></script>
+
 </body>
 </html>
